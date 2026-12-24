@@ -274,3 +274,29 @@ jobs:
           Write-Host $summary
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary
           exit 0
+
+  attach-windows-mingw:
+    name: Attach to release
+    if: github.event_name == 'release'
+    needs: scan-windows-mingw
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-mingw-x86_64-release
+          path: installer
+
+      - name: Create checksum
+        working-directory: installer
+        run: for i in StrawberrySetup*.exe; do sha256sum "${i}" > "${i}.sha256sum"; done
+
+      - name: Add installer to release
+        env:
+          GH_TOKEN: ${{github.token}}
+          GH_REPO: ${{github.repository}}
+          RELEASE_TAG: ${{github.event.release.tag_name}}
+        run: gh release upload "${RELEASE_TAG}" installer/StrawberrySetup*.exe installer/StrawberrySetup*.exe.sha256sum --clobber
