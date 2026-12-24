@@ -215,3 +215,62 @@ jobs:
           name: windows-mingw-${{matrix.arch}}-${{matrix.buildtype}}
           path: build/StrawberrySetup*.exe
           if-no-files-found: error
+
+  scan-windows-mingw:
+    name: Scan Windows installer
+    needs: build-windows-mingw
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-mingw-x86_64-release
+          path: installer
+
+      - name: Extract installer
+        run: |
+          $installer = @(Get-ChildItem installer -Filter 'StrawberrySetup*.exe')
+          if ($installer.Count -ne 1) { throw "Expected one installer, found $($installer.Count)." }
+          7z x $installer[0].FullName -oextracted -y
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract the installer." }
+
+      - name: Update Microsoft Defender
+        run: |
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
+          $status = Get-MpComputerStatus
+          $status | Format-List AMServiceEnabled, AntivirusEnabled, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated, AntivirusSignatureAge
+          if ($status.AntivirusSignatureAge -gt 2) { throw "Microsoft Defender signatures are outdated." }
+          exit 0
+
+      # GitHub's runners exclude their drives from Microsoft Defender, but -DisableRemediation ignores exclusions.
+      # Scan the harmless EICAR test file first, to know that a clean result means that the files were scanned.
+      - name: Scan with Microsoft Defender
+        run: |
+          function Invoke-Scan([string] $Path) {
+            $output = & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $Path -DisableRemediation | Out-String
+            $code = $LASTEXITCODE
+            Write-Host "Exit code ${code}: $output"
+            return @{ Code = $code; Output = $output }
+          }
+
+          New-Item -ItemType Directory -Path selftest | Out-Null
+          $eicar = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR' + '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+          Set-Content -Path selftest\eicar.com -Value $eicar -NoNewline -Encoding ascii
+          $selftest = Invoke-Scan (Resolve-Path selftest).Path
+          if ($selftest.Code -ne 2 -or $selftest.Output -notmatch 'EICAR') { throw "Microsoft Defender did not detect the test file, the scan can't be trusted." }
+
+          foreach ($folder in 'installer', 'extracted') {
+            $result = Invoke-Scan (Resolve-Path $folder).Path
+            if ($result.Code -ne 0 -or $result.Output -notmatch 'found no threats') { throw "Microsoft Defender did not report $folder as clean." }
+          }
+
+          $installer = Get-ChildItem installer -Filter 'StrawberrySetup*.exe'
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          $summary = "Microsoft Defender found no threats in $($installer.Name), SHA256 $hash"
+          Write-Host $summary
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary
+          exit 0
