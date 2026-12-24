@@ -6,8 +6,8 @@ on:
   release:
     types: [published]
   push:
-    paths:
-      - .github/workflows/windows.yaml
+    branches:
+      - windows_build
 
 permissions:
   contents: read
@@ -39,6 +39,19 @@ jobs:
       - name: Add safe git directory
         run: git config --global --add safe.directory ${GITHUB_WORKSPACE}
 
+      # Upstream derives the version from its tags, which the fork doesn't have, or has on other commits.
+      # Use the version of the upstream commit this branch is based on, so that commits only in the fork don't change it.
+      # Upstream turns off the git revision for release commits, leave the version alone for those.
+      - name: Set version from upstream
+        shell: bash
+        run: |
+          git fetch --force --tags https://github.com/strawberrymusicplayer/strawberry master
+          if grep -q '^set(INCLUDE_GIT_REVISION ON)' cmake/Version.cmake; then
+            revision=$(git describe --long --tags "$(git merge-base HEAD FETCH_HEAD)")
+            echo "Version: ${revision}"
+            echo "force_git_revision=${revision}" >> $GITHUB_ENV
+          fi
+
       - name: Create Build Environment
         run: cmake -E make_directory build
 
@@ -60,6 +73,7 @@ jobs:
           -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY
           -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER
           -DCMAKE_PREFIX_PATH="/strawberry-mxe/usr/${{matrix.arch}}-w64-mingw32.shared/qt6"
+          -DFORCE_GIT_REVISION="${{env.force_git_revision}}"
           -DBUILD_WERROR=ON
           -DENABLE_WIN32_CONSOLE=$(test "${{matrix.buildtype}}" = "debug" && echo "ON" || echo "OFF")
           -DENABLE_GIO=OFF
